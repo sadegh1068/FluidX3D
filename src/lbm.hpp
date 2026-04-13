@@ -70,6 +70,9 @@ public:
 	Memory<float> rho; // density of every cell
 	Memory<float> u; // velocity of every cell
 	Memory<uchar> flags; // flags of every cell
+#ifdef OUTFLOW
+	Memory<uchar> outlet_dir; // outflow face direction of every cell (0=not an outlet, FACE_XP..FACE_ZM); used only for TYPE_O cells
+#endif // OUTFLOW
 #ifdef FORCE_FIELD
 	Memory<float> F; // individual force for every cell
 	Memory<float> object_sum; // sum of individual cell data for an object
@@ -412,6 +415,9 @@ public:
 	Memory_Container<float> rho; // density of every cell
 	Memory_Container<float> u; // velocity of every cell
 	Memory_Container<uchar> flags; // flags of every cell
+#ifdef OUTFLOW
+	Memory_Container<uchar> outlet_dir; // outflow face direction of every cell (0=not an outlet, FACE_XP..FACE_ZM)
+#endif // OUTFLOW
 #ifdef FORCE_FIELD
 	Memory_Container<float> F; // individual force for every cell
 #endif // FORCE_FIELD

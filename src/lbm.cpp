@@ -128,6 +128,12 @@ void LBM_Domain::allocate(Device& device) {
 	kernel_stream_collide = Kernel(device, N, "stream_collide", fi, rho, u, flags, t, fx, fy, fz);
 	kernel_update_fields = Kernel(device, N, "update_fields", fi, rho, u, flags, t, fx, fy, fz);
 
+#ifdef OUTFLOW
+	outlet_dir = Memory<uchar>(device, N); // zero-initialized by default; user sets cells via lbm.outlet_dir[n] = FACE_*
+	kernel_initialize.add_parameters(outlet_dir);
+	kernel_stream_collide.add_parameters(outlet_dir);
+#endif // OUTFLOW
+
 #ifdef FORCE_FIELD
 	F = Memory<float>(device, N, 3u);
 	object_sum = Memory<float>(device, 1u, 4u); // x, y, z, cell count
@@ -397,7 +403,7 @@ string LBM_Domain::device_defines() const { return
 	"\n	#define TYPE_I 0x10" // 0b00010000 // interface
 	"\n	#define TYPE_G 0x20" // 0b00100000 // gas
 	"\n	#define TYPE_X 0x40" // 0b01000000 // reserved type X
-	"\n	#define TYPE_Y 0x80" // 0b10000000 // reserved type Y
+	"\n	#define TYPE_O 0x80" // 0b10000000 // outflow boundary (Palabos VirtualOutlet type 2) — used when OUTFLOW is defined
 
 	"\n	#define TYPE_MS 0x03" // 0b00000011 // cell next to moving solid boundary
 	"\n	#define TYPE_BO 0x03" // 0b00000011 // any flag bit used for boundaries (temperature excluded)
@@ -405,7 +411,7 @@ string LBM_Domain::device_defines() const { return
 	"\n	#define TYPE_IG 0x30" // 0b00110000 // change from interface to gas
 	"\n	#define TYPE_GI 0x38" // 0b00111000 // change from gas to interface
 	"\n	#define TYPE_SU 0x38" // 0b00111000 // any flag bit used for SURFACE
-	"\n	#define TYPE_XY 0xC0" // 0b11000000 // any flag bit used for X or Y markers
+	"\n	#define TYPE_XY 0xC0" // 0b11000000 // any flag bit used for X or outflow markers
 
 #if defined(FP16S)
 	"\n	#define fpxx half" // switchable data type (scaled IEEE-754 16-bit floating-point format: 1-5-10, exp-30, +-1.99902344, +-1.86446416E-9, +-1.81898936E-12, 3.311 digits)
@@ -439,6 +445,28 @@ string LBM_Domain::device_defines() const { return
 #ifdef EQUILIBRIUM_BOUNDARIES
 	"\n	#define EQUILIBRIUM_BOUNDARIES"
 #endif // EQUILIBRIUM_BOUNDARIES
+
+#ifdef OUTFLOW
+	"\n	#define OUTFLOW"
+	"\n	#define FACE_XP 1u"
+	"\n	#define FACE_XM 2u"
+	"\n	#define FACE_YP 3u"
+	"\n	#define FACE_YM 4u"
+	"\n	#define FACE_ZP 5u"
+	"\n	#define FACE_ZM 6u"
+#endif // OUTFLOW
+
+#ifdef OUTFLOW_SMOOTH_RHO
+	"\n	#define OUTFLOW_SMOOTH_RHO"
+#endif // OUTFLOW_SMOOTH_RHO
+
+	"\n	#define SPONGE_WIDTH_XP "+to_string((uint)SPONGE_WIDTH_XP)+"u"
+	"\n	#define SPONGE_WIDTH_XM "+to_string((uint)SPONGE_WIDTH_XM)+"u"
+	"\n	#define SPONGE_WIDTH_YP "+to_string((uint)SPONGE_WIDTH_YP)+"u"
+	"\n	#define SPONGE_WIDTH_YM "+to_string((uint)SPONGE_WIDTH_YM)+"u"
+	"\n	#define SPONGE_WIDTH_ZP "+to_string((uint)SPONGE_WIDTH_ZP)+"u"
+	"\n	#define SPONGE_WIDTH_ZM "+to_string((uint)SPONGE_WIDTH_ZM)+"u"
+	"\n	#define SPONGE_TARGET_OMEGA "+to_string(SPONGE_TARGET_OMEGA)+"f"
 
 #ifdef FORCE_FIELD
 	"\n	#define FORCE_FIELD"
@@ -712,6 +740,12 @@ LBM::LBM(const uint Nx, const uint Ny, const uint Nz, const uint Dx, const uint 
 		Memory<uchar>** buffers_flags = new Memory<uchar>*[D];
 		for(uint d=0u; d<D; d++) buffers_flags[d] = &(lbm_domain[d]->flags);
 		flags = Memory_Container(this, buffers_flags, "flags");
+	} {
+#ifdef OUTFLOW
+		Memory<uchar>** buffers_outlet_dir = new Memory<uchar>*[D];
+		for(uint d=0u; d<D; d++) buffers_outlet_dir[d] = &(lbm_domain[d]->outlet_dir);
+		outlet_dir = Memory_Container(this, buffers_outlet_dir, "outlet_dir");
+#endif // OUTFLOW
 	} {
 #ifdef FORCE_FIELD
 		Memory<float>** buffers_F = new Memory<float>*[D];

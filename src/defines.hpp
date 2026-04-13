@@ -18,6 +18,8 @@
 //#define VOLUME_FORCE // enables global force per volume in one direction (equivalent to a pressure gradient); specified in the LBM class constructor; the force can be changed on-the-fly between time steps at no performance cost
 //#define FORCE_FIELD // enables computing the forces on solid boundaries with lbm.update_force_field(); and enables setting the force for each lattice point independently (enable VOLUME_FORCE too); allocates an extra 12 Bytes/cell
 //#define EQUILIBRIUM_BOUNDARIES // enables fixing the velocity/density by marking cells with TYPE_E; can be used for inflow/outflow; does not reflect shock waves
+//#define OUTFLOW // enables Palabos-style VirtualOutlet (type 2) non-reflecting outflow BC; mark cells with TYPE_O and set lbm.outlet_dir[n] = FACE_*; allocates an extra 1 Byte/cell; compatible with SUBGRID; not compatible with SURFACE/TEMPERATURE/PARTICLES
+//#define OUTFLOW_SMOOTH_RHO // optional: enable 3x3x3 Laplacian rho smoothing at outlet cells (Palabos VirtualOutlet full type 2 anti-checkerboard filter); requires OUTFLOW, forces UPDATE_FIELDS on (extra bandwidth)
 //#define MOVING_BOUNDARIES // enables moving solids: set solid cells to TYPE_S and set their velocity u unequal to zero
 //#define SURFACE // enables free surface LBM: mark fluid cells with TYPE_F; at initialization the TYPE_I interface and TYPE_G gas domains will automatically be completed; allocates an extra 12 Bytes/cell
 //#define TEMPERATURE // enables temperature extension; set fixed-temperature cells with TYPE_T (similar to EQUILIBRIUM_BOUNDARIES); allocates an extra 32 (FP32) or 18 (FP16) Bytes/cell
@@ -43,6 +45,15 @@
 
 //#define GRAPHICS_TRANSPARENCY 0.7f // optional: comment/uncomment this line to disable/enable semi-transparent rendering (looks better but reduces framerate), number represents transparency (equal to 1-opacity) (default: 0.7f)
 
+// sponge zone (absorbing layer) — used with OUTFLOW for turbulent flows; composes with SUBGRID; set width to 0 to disable a face
+#define SPONGE_WIDTH_XP 0u // sponge width in cells at +x face (0 = disabled)
+#define SPONGE_WIDTH_XM 0u // sponge width in cells at -x face
+#define SPONGE_WIDTH_YP 0u // sponge width in cells at +y face
+#define SPONGE_WIDTH_YM 0u // sponge width in cells at -y face
+#define SPONGE_WIDTH_ZP 0u // sponge width in cells at +z face
+#define SPONGE_WIDTH_ZM 0u // sponge width in cells at -z face
+#define SPONGE_TARGET_OMEGA 1.0f // relaxation rate target at outlet face (1.0 = full equilibration, max dissipation)
+
 
 
 // #############################################################################################################
@@ -54,7 +65,14 @@
 #define TYPE_I 0b00010000 // interface
 #define TYPE_G 0b00100000 // gas
 #define TYPE_X 0b01000000 // reserved type X
-#define TYPE_Y 0b10000000 // reserved type Y
+#define TYPE_O 0b10000000 // outflow boundary (Palabos VirtualOutlet type 2) — requires OUTFLOW
+
+#define FACE_XP 1u // +x outlet face (upstream interior neighbor is in -x direction)
+#define FACE_XM 2u // -x outlet face
+#define FACE_YP 3u // +y outlet face
+#define FACE_YM 4u // -y outlet face
+#define FACE_ZP 5u // +z outlet face
+#define FACE_ZM 6u // -z outlet face
 
 #define VIS_FLAG_LATTICE  0b00000001 // lbm.graphics.visualization_modes = VIS_...|VIS_...|VIS_...;
 #define VIS_FLAG_SURFACE  0b00000010
@@ -77,6 +95,8 @@
 #undef FORCE_FIELD
 #undef MOVING_BOUNDARIES
 #undef EQUILIBRIUM_BOUNDARIES
+#undef OUTFLOW
+#undef OUTFLOW_SMOOTH_RHO
 #undef SURFACE
 #undef TEMPERATURE
 #undef SUBGRID
@@ -85,6 +105,17 @@
 #undef INTERACTIVE_GRAPHICS_ASCII
 #undef GRAPHICS
 #endif // BENCHMARK
+
+#if defined(OUTFLOW) && (defined(SURFACE) || defined(TEMPERATURE) || defined(PARTICLES))
+#error "OUTFLOW is not yet supported together with SURFACE / TEMPERATURE / PARTICLES"
+#endif
+
+#ifdef OUTFLOW_SMOOTH_RHO // 3x3x3 Laplacian of rho reads the global rho[] buffer
+#ifndef OUTFLOW
+#error "OUTFLOW_SMOOTH_RHO requires OUTFLOW to be defined"
+#endif
+#define UPDATE_FIELDS // rho[] must be written every step so the smoother can read it
+#endif // OUTFLOW_SMOOTH_RHO
 
 #ifdef SURFACE // (rho, u) need to be updated exactly every LBM step
 #define UPDATE_FIELDS // update (rho, u, T) in every LBM step

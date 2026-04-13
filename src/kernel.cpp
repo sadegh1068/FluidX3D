@@ -967,6 +967,34 @@ string opencl_c_container() { return R( // ########################## begin of O
 )+"#endif"+R( // D3Q27
 } // neighbors()
 
+)+"#ifdef OUTFLOW"+R(
+uint upstream_vel_idx(const uchar face) { // velocity index pointing INTO the domain from the given outlet face (for axis-aligned sets indices 1..6)
+	switch(face) {
+		case FACE_XP: return 2u; // +x face -> -x velocity (index 2)
+		case FACE_XM: return 1u;
+		case FACE_YP: return 4u;
+		case FACE_YM: return 3u;
+		case FACE_ZP: return 6u;
+		case FACE_ZM: return 5u;
+	}
+	return 0u;
+}
+bool is_inward(const uint i, const uchar face) { // true iff velocity e_i points into the domain from the given outlet face
+	const float cx = c(             i);
+	const float cy = c(def_velocity_set+i);
+	const float cz = c(2u*def_velocity_set+i);
+	switch(face) {
+		case FACE_XP: return cx < -0.5f;
+		case FACE_XM: return cx >  0.5f;
+		case FACE_YP: return cy < -0.5f;
+		case FACE_YM: return cy >  0.5f;
+		case FACE_ZP: return cz < -0.5f;
+		case FACE_ZM: return cz >  0.5f;
+	}
+	return false;
+}
+)+"#endif"+R( // OUTFLOW
+
 )+R(float3 load3(const global float* p, const uxx n) {
 	return (float3)(p[n], p[def_N+(ulong)n], p[2ul*def_N+(ulong)n]);
 }
@@ -1367,6 +1395,9 @@ string opencl_c_container() { return R( // ########################## begin of O
 
 
 )+R(kernel void initialize)+"("+R(global fpxx* fi, const global float* rho, global float* u, global uchar* flags // ) { // initialize LBM
+)+"#ifdef OUTFLOW"+R(
+	, global uchar* outlet_dir // argument order is important
+)+"#endif"+R( // OUTFLOW
 )+"#ifdef SURFACE"+R(
 	, global float* mass, global float* massex, global float* phi // argument order is important
 )+"#endif"+R( // SURFACE
@@ -1389,7 +1420,11 @@ string opencl_c_container() { return R( // ########################## begin of O
 )+"#ifndef MOVING_BOUNDARIES"+R(
 		if(flagsn_bo==TYPE_S) store3(u, n, (float3)(0.0f, 0.0f, 0.0f)); // reset velocity for all solid lattice points
 )+"#else"+R( // MOVING_BOUNDARIES
-	} else if(flagsn_bo!=TYPE_E) { // local lattice point is not solid and not equilibrium boundary
+	} else if(flagsn_bo!=TYPE_E
+)+"#ifdef OUTFLOW"+R(
+		&& !(flagsn&TYPE_O) // exclude outflow cells from moving-boundary marking
+)+"#endif"+R( // OUTFLOW
+	) { // local lattice point is not solid and not equilibrium boundary
 		bool next_to_moving_boundary = false;
 		for(uint i=1u; i<def_velocity_set; i++) {
 			next_to_moving_boundary = next_to_moving_boundary||((flagsj[i]&TYPE_BO)==TYPE_S&&(u[j[i]]!=0.0f||u[def_N+(ulong)j[i]]!=0.0f||u[2ul*def_N+(ulong)j[i]]!=0.0f));
@@ -1450,7 +1485,11 @@ string opencl_c_container() { return R( // ########################## begin of O
 	neighbors(n, j); // calculate neighbor indices
 	uchar flagsj[def_velocity_set]; // cache neighbor flags for multiple readings
 	for(uint i=1u; i<def_velocity_set; i++) flagsj[i] = flags[j[i]];
-	if(flagsn_bo!=TYPE_S&&flagsn_bo!=TYPE_E&&!(flagsn&TYPE_T)) { // local lattice point is not solid and not equilibrium boundary and not temperature boundary
+	if(flagsn_bo!=TYPE_S&&flagsn_bo!=TYPE_E&&!(flagsn&TYPE_T)
+)+"#ifdef OUTFLOW"+R(
+		&& !(flagsn&TYPE_O)
+)+"#endif"+R( // OUTFLOW
+	) { // local lattice point is not solid and not equilibrium boundary and not temperature boundary
 		bool next_to_moving_boundary = false;
 		for(uint i=1u; i<def_velocity_set; i++) {
 			next_to_moving_boundary = next_to_moving_boundary||((u[j[i]]!=0.0f||u[def_N+(ulong)j[i]]!=0.0f||u[2ul*def_N+(ulong)j[i]]!=0.0f)&&(flagsj[i]&TYPE_BO)==TYPE_S);
@@ -1463,6 +1502,9 @@ string opencl_c_container() { return R( // ########################## begin of O
 
 
 )+R(kernel void stream_collide)+"("+R(global fpxx* fi, global float* rho, global float* u, global uchar* flags, const ulong t, const float fx, const float fy, const float fz // ) { // main LBM kernel
+)+"#ifdef OUTFLOW"+R(
+	, const global uchar* outlet_dir // argument order is important
+)+"#endif"+R( // OUTFLOW
 )+"#ifdef FORCE_FIELD"+R(
 	, const global float* F // argument order is important
 )+"#endif"+R( // FORCE_FIELD
@@ -1490,6 +1532,45 @@ string opencl_c_container() { return R( // ########################## begin of O
 )+"#endif"+R( // MOVING_BOUNDARIES
 
 	float rhon, uxn, uyn, uzn; // calculate local density and velocity for collision
+)+"#ifdef OUTFLOW"+R(
+	const uchar outlet_dir_n = outlet_dir[n]; // Palabos-style VirtualOutlet type 2 non-reflecting outflow BC
+	if(outlet_dir_n != 0u) { // TYPE_O cell: pull macroscopic + non-equilibrium from upstream interior neighbor
+		const uint up_i = upstream_vel_idx(outlet_dir_n); // velocity index pointing into the domain
+		const uxx nb = j[up_i]; // upstream interior neighbor's index (GPU-local, no wrap issue since we move into the domain)
+		uxx j_nb[def_velocity_set]; // neighbor's own neighbor table
+		neighbors(nb, j_nb);
+		float f_nb[def_velocity_set]; // upstream neighbor's post-stream DDFs (second load_f; GPU global memory only)
+		load_f(nb, f_nb, fi, j_nb, t);
+		calculate_rho_u(f_nb, &rhon, &uxn, &uyn, &uzn); // neighbor macroscopic derived on the GPU (avoids needing UPDATE_FIELDS)
+)+"#ifdef OUTFLOW_SMOOTH_RHO"+R(
+		{ // Palabos full type 2: 3x3x3 Laplacian smoothing of rho (anti-checkerboard filter); requires UPDATE_FIELDS
+			float rho_sum = rhon; uint rho_cnt = 1u;
+			const uint3 xyz = coordinates(n);
+			for(int dz=-1; dz<=1; dz++) for(int dy=-1; dy<=1; dy++) for(int dx=-1; dx<=1; dx++) {
+				if(dx==0 && dy==0 && dz==0) continue;
+				const int xn = (int)xyz.x+dx, yn = (int)xyz.y+dy, zn = (int)xyz.z+dz;
+				if(xn<0||yn<0||zn<0||xn>=(int)def_Nx||yn>=(int)def_Ny||zn>=(int)def_Nz) continue;
+				const uxx m = (uxx)xn + (uxx)((yn + zn*(int)def_Ny)*(int)def_Nx);
+				rho_sum += rho[m]; rho_cnt++;
+			}
+			const float rho_smooth = 0.5f*(rho_sum/(float)rho_cnt + rhon);
+			float feq_nb_arr[def_velocity_set], feq_out_arr[def_velocity_set];
+			calculate_f_eq(rhon, uxn, uyn, uzn, feq_nb_arr);
+			calculate_f_eq(rho_smooth, uxn, uyn, uzn, feq_out_arr);
+			for(uint i=1u; i<def_velocity_set; i++) {
+				if(is_inward(i, outlet_dir_n)) fhn[i] = feq_out_arr[i] + (f_nb[i] - feq_nb_arr[i]);
+			}
+			rhon = rho_smooth;
+		}
+)+"#else"+R( // OUTFLOW_SMOOTH_RHO
+		// Default: no Laplacian smoothing; closure collapses to f-copy for inward populations
+		// (because feq_out == feq_nb when (rho_out, u_out) = (rho_nb, u_nb))
+		for(uint i=1u; i<def_velocity_set; i++) {
+			if(is_inward(i, outlet_dir_n)) fhn[i] = f_nb[i];
+		}
+)+"#endif"+R( // OUTFLOW_SMOOTH_RHO
+	} else
+)+"#endif"+R( // OUTFLOW
 )+"#ifndef EQUILIBRIUM_BOUNDARIES"+R(
 	calculate_rho_u(fhn, &rhon, &uxn, &uyn, &uzn); // calculate density and velocity fields from fi
 )+"#else"+R( // EQUILIBRIUM_BOUNDARIES
@@ -1602,6 +1683,50 @@ string opencl_c_container() { return R( // ########################## begin of O
 		w = 2.0f/(tau0+sqrt(sq(tau0)+0.76421222f*sqrt(Q)/rhon)); // 0.76421222 = 18*sqrt(2)*(C*Delta)^2, C = 1/pi*(2/(3*CK))^(3/4) = Smagorinsky-Lilly constant, CK = 3/2 = Kolmogorov constant, Delta = 1 = lattice constant
 	} // modity LBM relaxation rate by increasing effective viscosity in regions of high strain rate (add turbulent eddy viscosity), nu_eff = nu_0+nu_t
 )+"#endif"+R( // SUBGRID
+
+)+"#if (SPONGE_WIDTH_XP+SPONGE_WIDTH_XM+SPONGE_WIDTH_YP+SPONGE_WIDTH_YM+SPONGE_WIDTH_ZP+SPONGE_WIDTH_ZM)>0u"+R(
+	{ // absorbing sponge zone (tanh-ramped omega blend toward SPONGE_TARGET_OMEGA), Palabos-style, composes with SUBGRID
+		const uint3 sxyz = coordinates(n);
+		float sponge_raw = 1.0f; // 1 = bulk (no damping), 0 = fully damped at outlet face
+)+"#if SPONGE_WIDTH_XP>0u"+R(
+		if(sxyz.x+SPONGE_WIDTH_XP >= def_Nx-1u) {
+			const float p = (float)(sxyz.x-(def_Nx-1u-SPONGE_WIDTH_XP))/(float)SPONGE_WIDTH_XP;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_XP
+)+"#if SPONGE_WIDTH_XM>0u"+R(
+		if(sxyz.x < SPONGE_WIDTH_XM) {
+			const float p = (float)(SPONGE_WIDTH_XM-1u-sxyz.x)/(float)SPONGE_WIDTH_XM;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_XM
+)+"#if SPONGE_WIDTH_YP>0u"+R(
+		if(sxyz.y+SPONGE_WIDTH_YP >= def_Ny-1u) {
+			const float p = (float)(sxyz.y-(def_Ny-1u-SPONGE_WIDTH_YP))/(float)SPONGE_WIDTH_YP;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_YP
+)+"#if SPONGE_WIDTH_YM>0u"+R(
+		if(sxyz.y < SPONGE_WIDTH_YM) {
+			const float p = (float)(SPONGE_WIDTH_YM-1u-sxyz.y)/(float)SPONGE_WIDTH_YM;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_YM
+)+"#if SPONGE_WIDTH_ZP>0u"+R(
+		if(sxyz.z+SPONGE_WIDTH_ZP >= def_Nz-1u) {
+			const float p = (float)(sxyz.z-(def_Nz-1u-SPONGE_WIDTH_ZP))/(float)SPONGE_WIDTH_ZP;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_ZP
+)+"#if SPONGE_WIDTH_ZM>0u"+R(
+		if(sxyz.z < SPONGE_WIDTH_ZM) {
+			const float p = (float)(SPONGE_WIDTH_ZM-1u-sxyz.z)/(float)SPONGE_WIDTH_ZM;
+			sponge_raw = fmin(sponge_raw, 0.5f*(1.0f-tanh((p-0.5f)*(1.0f/0.12f))));
+		}
+)+"#endif"+R( // SPONGE_WIDTH_ZM
+		w = sponge_raw*w + (1.0f-sponge_raw)*SPONGE_TARGET_OMEGA; // linear blend; equivalent to Palabos bulkOmega*((1-alpha)*rawShape+alpha)
+	}
+)+"#endif"+R( // SPONGE_WIDTH_*
 
 )+"#if defined(SRT)"+R(
 )+"#ifdef VOLUME_FORCE"+R(

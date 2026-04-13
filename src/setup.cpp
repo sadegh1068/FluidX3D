@@ -37,6 +37,69 @@ void main_setup() { // benchmark; required extensions in defines.hpp: BENCHMARK,
 
 
 
+#ifdef OUTFLOW
+void main_setup() { // Outflow BC test: turbulent channel with sphere trip, inlet (TYPE_E), non-reflecting outlet (TYPE_O) + sponge; prints inlet/outlet mass flow rates. Required extensions in defines.hpp: OUTFLOW, EQUILIBRIUM_BOUNDARIES. Optional but recommended: SUBGRID (LES), SPONGE_WIDTH_XP (absorbing layer).
+	// ################################################################## define simulation box size, viscosity, inlet velocity ###################################################################
+	const uint Nx=256u, Ny=64u, Nz=64u;  // channel 256 long x 64 x 64 cross-section (~1M cells)
+	const float u_in = 0.1f;              // inlet Dirichlet velocity (LBM units, must be < c = 1/sqrt(3))
+	const uint  Re   = 5000u;             // target Reynolds number (u_in * Ny / nu)
+	const float nu   = u_in*(float)Ny/(float)Re; // nu = 0.00128, tau ~ 0.50384 — borderline without SUBGRID
+	LBM lbm(Nx, Ny, Nz, nu);
+	// ###################################################################################### define geometry ######################################################################################
+	parallel_for(lbm.get_N(), [&](ulong n) { uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+		if(y==0u || y==Ny-1u || z==0u || z==Nz-1u) {
+			lbm.flags[n] = TYPE_S; // no-slip walls on y and z faces (closed duct)
+		} else if(x==0u) {
+			lbm.flags[n] = TYPE_E;   // inlet: Dirichlet u_x = u_in, rho = 1
+			lbm.u.x[n]   = u_in;
+		} else if(x==Nx-1u) {
+			lbm.flags[n]       = TYPE_O;      // outlet: non-reflecting (Palabos VirtualOutlet type 2)
+			lbm.outlet_dir[n]  = FACE_XP;     // outward normal = +x
+		}
+		// sphere trip at x = Nx/6 to kick the flow into turbulence (diameter = Ny/4)
+		if(sphere(x, y, z, float3((float)Nx/6.0f, (float)Ny/2.0f, (float)Nz/2.0f), (float)Ny/8.0f)) {
+			lbm.flags[n] = TYPE_S;
+		}
+	});
+	// ######################################################################## run and periodically compute mass-flow diagnostics ###################################################################
+	const uint n_interior_face = (Ny-2u)*(Nz-2u); // cells per x-face excluding walls
+	const double m_in_expected = (double)u_in * (double)n_interior_face; // mass-flow rate through inlet at rho=1, u=u_in
+	print_info("Outflow+SUBGRID test: Nx="+to_string(Nx)+" Ny="+to_string(Ny)+" Nz="+to_string(Nz)+" u_in="+to_string(u_in, 3u)+" nu="+to_string(nu, 6u)+" Re="+to_string(Re));
+	print_info("Expected steady-state mass-flow rate: "+to_string((float)m_in_expected, 4u)+" (rho_0 * u_in * A_face)");
+	print_info("Sphere trip at (Nx/6, Ny/2, Nz/2), radius Ny/8.   Sponge width at +x outlet: "+to_string((uint)SPONGE_WIDTH_XP)+" cells");
+	print_info("------------------------------------------------------------------------");
+	print_info("  step  |   m_in     |  m_out     |  m_in-m_out |  rel_err% | total_mass");
+	print_info("------------------------------------------------------------------------");
+	for(uint iter=0u; iter<60u; iter++) {
+		lbm.run(1000u);               // advance simulation 1000 steps
+		lbm.update_fields();          // refresh rho/u on device
+		lbm.rho.read_from_device();
+		lbm.u.read_from_device();
+		double m_in=0.0, m_out=0.0, total_mass=0.0;
+		for(uint z=1u; z<Nz-1u; z++) {
+			for(uint y=1u; y<Ny-1u; y++) {
+				const ulong n_in  = (ulong)lbm.index(0u,    y, z);
+				const ulong n_out = (ulong)lbm.index(Nx-1u, y, z);
+				m_in  += (double)lbm.rho[n_in]  * (double)lbm.u.x[n_in];
+				m_out += (double)lbm.rho[n_out] * (double)lbm.u.x[n_out];
+			}
+		}
+		for(ulong n=0ul; n<lbm.get_N(); n++) {
+			if(lbm.flags[n]!=TYPE_S) total_mass += (double)lbm.rho[n];
+		}
+		const double rel_err = 100.0 * (m_in - m_out) / (m_in_expected + 1e-30);
+		print_info(to_string((uint)lbm.get_t())+" | "+to_string((float)m_in, 5u)+" | "+to_string((float)m_out, 5u)+" | "+to_string((float)(m_in-m_out), 5u)+" | "+to_string((float)rel_err, 2u)+" | "+to_string((float)total_mass, 1u));
+	}
+	print_info("------------------------------------------------------------------------");
+	print_info("Acceptance: at convergence |m_in - m_out| / m_in_expected should stay bounded (~5-10% for turbulent channel with sphere trip).");
+#if defined(_WIN32)
+	wait();
+#endif // Windows
+}
+#endif // OUTFLOW
+
+
+
 /*void main_setup() { // 3D Taylor-Green vortices; required extensions in defines.hpp: INTERACTIVE_GRAPHICS
 	// ################################################################## define simulation box size, viscosity and volume force ###################################################################
 	LBM lbm(128u, 128u, 128u, 1u, 1u, 1u, 0.01f);
