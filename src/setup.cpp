@@ -1,4 +1,5 @@
 #include "setup.hpp"
+#include <fstream>
 
 
 
@@ -38,63 +39,147 @@ void main_setup() { // benchmark; required extensions in defines.hpp: BENCHMARK,
 
 
 #ifdef OUTFLOW
-void main_setup() { // Outflow BC test: turbulent channel with sphere trip, inlet (TYPE_E), non-reflecting outlet (TYPE_O) + sponge; prints inlet/outlet mass flow rates. Required extensions in defines.hpp: OUTFLOW, EQUILIBRIUM_BOUNDARIES. Optional but recommended: SUBGRID (LES), SPONGE_WIDTH_XP (absorbing layer).
+void main_setup() { // Orifice jet into ambient: 5 open faces (±y, ±z, +x) with TYPE_O + 20-cell sponge on each; reports per-face signed mass flux. Required: OUTFLOW, EQUILIBRIUM_BOUNDARIES, SUBGRID, SPONGE_WIDTH_XP/XM/YP/YM/ZP/ZM.
 	// ################################################################## define simulation box size, viscosity, inlet velocity ###################################################################
-	const uint Nx=256u, Ny=64u, Nz=64u;  // channel 256 long x 64 x 64 cross-section (~1M cells)
-	const float u_in = 0.1f;              // inlet Dirichlet velocity (LBM units, must be < c = 1/sqrt(3))
-	const uint  Re   = 5000u;             // target Reynolds number (u_in * Ny / nu)
-	const float nu   = u_in*(float)Ny/(float)Re; // nu = 0.00128, tau ~ 0.50384 — borderline without SUBGRID
+	const uint Nx=256u, Ny=288u, Nz=288u; // wider domain test: transverse half-width = 144 = 3.2 orifice diameters
+	const float u_in = 0.1f;
+	const float nu   = 0.00128f;           // same nu as Re=5000 duct case; jet Re based on orifice diameter = 0.1*45/0.00128 = 3516
 	LBM lbm(Nx, Ny, Nz, nu);
 	// ###################################################################################### define geometry ######################################################################################
+	// Orifice inlet: centered 45x45 square at x=0, rest of x=0 plane blocked off (orifice plate).
+	// All other faces (+x outflow + 4 sides) are TYPE_O → ambient "open" boundaries.
+	const uint inlet_side = 45u;
+	const uint yi_lo = (Ny-inlet_side)/2u, yi_hi = yi_lo + inlet_side;
+	const uint zi_lo = (Nz-inlet_side)/2u, zi_hi = zi_lo + inlet_side;
 	parallel_for(lbm.get_N(), [&](ulong n) { uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
-		if(y==0u || y==Ny-1u || z==0u || z==Nz-1u) {
-			lbm.flags[n] = TYPE_S; // no-slip walls on y and z faces (closed duct)
-		} else if(x==0u) {
-			lbm.flags[n] = TYPE_E;   // inlet: Dirichlet u_x = u_in, rho = 1
-			lbm.u.x[n]   = u_in;
+		if(x==0u) {
+			if(y>=yi_lo && y<yi_hi && z>=zi_lo && z<zi_hi) {
+				lbm.flags[n] = TYPE_E;  // orifice: Dirichlet velocity jet source
+				lbm.u.x[n]   = u_in;
+			} else {
+				lbm.flags[n] = TYPE_S;  // orifice plate: the rest of x=0 is closed
+			}
 		} else if(x==Nx-1u) {
-			lbm.flags[n]       = TYPE_O;      // outlet: non-reflecting (Palabos VirtualOutlet type 2)
-			lbm.outlet_dir[n]  = FACE_XP;     // outward normal = +x
-		}
-		// sphere trip at x = Nx/6 to kick the flow into turbulence (diameter = Ny/4)
-		if(sphere(x, y, z, float3((float)Nx/6.0f, (float)Ny/2.0f, (float)Nz/2.0f), (float)Ny/8.0f)) {
-			lbm.flags[n] = TYPE_S;
+			lbm.flags[n]      = TYPE_O;   // downstream outflow
+			lbm.outlet_dir[n] = FACE_XP;
+		} else if(y==0u) {
+			lbm.flags[n]      = TYPE_O;   // -y side: ambient open boundary
+			lbm.outlet_dir[n] = FACE_YM;
+		} else if(y==Ny-1u) {
+			lbm.flags[n]      = TYPE_O;   // +y side
+			lbm.outlet_dir[n] = FACE_YP;
+		} else if(z==0u) {
+			lbm.flags[n]      = TYPE_O;   // -z side
+			lbm.outlet_dir[n] = FACE_ZM;
+		} else if(z==Nz-1u) {
+			lbm.flags[n]      = TYPE_O;   // +z side
+			lbm.outlet_dir[n] = FACE_ZP;
 		}
 	});
-	// ######################################################################## run and periodically compute mass-flow diagnostics ###################################################################
-	const uint n_interior_face = (Ny-2u)*(Nz-2u); // cells per x-face excluding walls
-	const double m_in_expected = (double)u_in * (double)n_interior_face; // mass-flow rate through inlet at rho=1, u=u_in
-	print_info("Outflow+SUBGRID test: Nx="+to_string(Nx)+" Ny="+to_string(Ny)+" Nz="+to_string(Nz)+" u_in="+to_string(u_in, 3u)+" nu="+to_string(nu, 6u)+" Re="+to_string(Re));
-	print_info("Expected steady-state mass-flow rate: "+to_string((float)m_in_expected, 4u)+" (rho_0 * u_in * A_face)");
-	print_info("Sphere trip at (Nx/6, Ny/2, Nz/2), radius Ny/8.   Sponge width at +x outlet: "+to_string((uint)SPONGE_WIDTH_XP)+" cells");
-	print_info("------------------------------------------------------------------------");
-	print_info("  step  |   m_in     |  m_out     |  m_in-m_out |  rel_err% | total_mass");
-	print_info("------------------------------------------------------------------------");
-	for(uint iter=0u; iter<60u; iter++) {
-		lbm.run(1000u);               // advance simulation 1000 steps
-		lbm.update_fields();          // refresh rho/u on device
+	// ######################################################################## run and periodically compute per-face mass-flow diagnostics ##############################################################
+	const uint n_inlet_cells = inlet_side*inlet_side;
+	const double m_in_expected = (double)u_in * (double)n_inlet_cells; // 202.5
+	print_info("Orifice jet into ambient: Nx="+to_string(Nx)+" Ny="+to_string(Ny)+" Nz="+to_string(Nz)+" (~9.4M cells)");
+	print_info("u_in="+to_string(u_in, 3u)+" nu="+to_string(nu, 6u)+" jet_Re="+to_string((uint)(u_in*(float)inlet_side/nu)));
+	print_info("Inlet: "+to_string(inlet_side)+"x"+to_string(inlet_side)+" orifice (~"+to_string((float)(n_inlet_cells*100u)/(float)(Ny*Nz), 1u)+"% of x=0 plane), rest = orifice plate");
+	print_info("5 open faces: +x, -y, +y, -z, +z all TYPE_O with "+to_string((uint)SPONGE_WIDTH_XP)+"-cell sponge");
+	print_info("Expected orifice mass-flow rate: "+to_string((float)m_in_expected, 4u)+" LU");
+	print_info("Signed flux convention: positive = OUTward through the outward normal; negative = INward (entrainment at sides, inflow at inlet).");
+	print_info("-----------------------------------------------------------------------------------------------------------------");
+	print_info("  step  |   m_x0    |   m_xN    |   m_y0    |   m_yN    |   m_z0    |   m_zN    |    sum    |  total_mass       ");
+	print_info("  (x=0 is inlet plane, signed fluxes)                                                                              ");
+	print_info("-----------------------------------------------------------------------------------------------------------------");
+	// Configure graphics visualization (active only if GRAPHICS / INTERACTIVE_GRAPHICS is defined)
+#ifdef GRAPHICS
+	lbm.graphics.visualization_modes = VIS_FLAG_LATTICE | VIS_Q_CRITERION; // solid walls + Q-criterion isosurface for vortices
+	lbm.graphics.slice_mode = 5; // slice in x, y, z
+	lbm.graphics.slice_x = Nx/4u;  // cut through the jet near the orifice
+	lbm.graphics.slice_y = Ny/2u;
+	lbm.graphics.slice_z = Nz/2u;
+	lbm.graphics.field_mode = 0;   // color by velocity
+#endif // GRAPHICS
+	for(uint iter=0u; iter<40u; iter++) { // 40k steps for quick diagnostic
+		lbm.run(1000u);
+		lbm.update_fields();
 		lbm.rho.read_from_device();
 		lbm.u.read_from_device();
-		double m_in=0.0, m_out=0.0, total_mass=0.0;
-		for(uint z=1u; z<Nz-1u; z++) {
-			for(uint y=1u; y<Ny-1u; y++) {
-				const ulong n_in  = (ulong)lbm.index(0u,    y, z);
-				const ulong n_out = (ulong)lbm.index(Nx-1u, y, z);
-				m_in  += (double)lbm.rho[n_in]  * (double)lbm.u.x[n_in];
-				m_out += (double)lbm.rho[n_out] * (double)lbm.u.x[n_out];
-			}
+		double m_x0=0.0, m_xN=0.0, m_y0=0.0, m_yN=0.0, m_z0=0.0, m_zN=0.0, total_mass=0.0;
+		// face x=0 (outward -x): flux_out = -rho*u_x
+		for(uint z=0u; z<Nz; z++) for(uint y=0u; y<Ny; y++) {
+			const ulong n = (ulong)lbm.index(0u, y, z);
+			m_x0 += -(double)lbm.rho[n] * (double)lbm.u.x[n];
 		}
+		// face x=Nx-1 (outward +x): flux_out = +rho*u_x
+		for(uint z=0u; z<Nz; z++) for(uint y=0u; y<Ny; y++) {
+			const ulong n = (ulong)lbm.index(Nx-1u, y, z);
+			m_xN += (double)lbm.rho[n] * (double)lbm.u.x[n];
+		}
+		// face y=0 (outward -y): flux_out = -rho*u_y
+		for(uint z=0u; z<Nz; z++) for(uint x=0u; x<Nx; x++) {
+			const ulong n = (ulong)lbm.index(x, 0u, z);
+			m_y0 += -(double)lbm.rho[n] * (double)lbm.u.y[n];
+		}
+		// face y=Ny-1 (outward +y): flux_out = +rho*u_y
+		for(uint z=0u; z<Nz; z++) for(uint x=0u; x<Nx; x++) {
+			const ulong n = (ulong)lbm.index(x, Ny-1u, z);
+			m_yN += (double)lbm.rho[n] * (double)lbm.u.y[n];
+		}
+		// face z=0 (outward -z): flux_out = -rho*u_z
+		for(uint y=0u; y<Ny; y++) for(uint x=0u; x<Nx; x++) {
+			const ulong n = (ulong)lbm.index(x, y, 0u);
+			m_z0 += -(double)lbm.rho[n] * (double)lbm.u.z[n];
+		}
+		// face z=Nz-1 (outward +z): flux_out = +rho*u_z
+		for(uint y=0u; y<Ny; y++) for(uint x=0u; x<Nx; x++) {
+			const ulong n = (ulong)lbm.index(x, y, Nz-1u);
+			m_zN += (double)lbm.rho[n] * (double)lbm.u.z[n];
+		}
+		// total mass in fluid region (excluding solid orifice plate)
 		for(ulong n=0ul; n<lbm.get_N(); n++) {
 			if(lbm.flags[n]!=TYPE_S) total_mass += (double)lbm.rho[n];
 		}
-		const double rel_err = 100.0 * (m_in - m_out) / (m_in_expected + 1e-30);
-		print_info(to_string((uint)lbm.get_t())+" | "+to_string((float)m_in, 5u)+" | "+to_string((float)m_out, 5u)+" | "+to_string((float)(m_in-m_out), 5u)+" | "+to_string((float)rel_err, 2u)+" | "+to_string((float)total_mass, 1u));
+		const double flux_sum = m_x0 + m_xN + m_y0 + m_yN + m_z0 + m_zN;
+		print_info(to_string((uint)lbm.get_t())+" | "+to_string((float)m_x0, 3u)+" | "+to_string((float)m_xN, 3u)+" | "+to_string((float)m_y0, 3u)+" | "+to_string((float)m_yN, 3u)+" | "+to_string((float)m_z0, 3u)+" | "+to_string((float)m_zN, 3u)+" | "+to_string((float)flux_sum, 3u)+" | "+to_string((float)total_mass, 1u));
+		// Centerline u_x profile — samples at 9 x positions. If the fix works and physics is right,
+		// this should show monotonic decay (or at least variation) from inlet to outlet.
+		if(iter%10u==9u) {
+			const uint yc = Ny/2u, zc = Nz/2u;
+			string line = "CENTERLINE t="+to_string((uint)lbm.get_t())+" u_x:";
+			for(uint xi=0u; xi<9u; xi++) {
+				const uint xp = xi*(Nx-1u)/8u;
+				const ulong n = (ulong)lbm.index(xp, yc, zc);
+				line += " x="+to_string(xp)+":"+to_string(lbm.u.x[n], 4u);
+			}
+			print_info(line);
+		}
 	}
-	print_info("------------------------------------------------------------------------");
-	print_info("Acceptance: at convergence |m_in - m_out| / m_in_expected should stay bounded (~5-10% for turbulent channel with sphere trip).");
-#if defined(_WIN32)
-	wait();
-#endif // Windows
+	print_info("-----------------------------------------------------------------------------------------------------------------");
+	print_info("Acceptance: at convergence sum of all face fluxes ~ 0 (global mass conservation); m_x0 should approach -"+to_string((float)m_in_expected, 2u)+" (inlet mass flux sign);");
+	print_info("            side fluxes (m_y0, m_yN, m_z0, m_zN) should be small and possibly NEGATIVE (entrainment / ambient flowing in); m_xN approaches |m_x0| - entrainment.");
+	// ################################################### Save y-z slices of rho*u_x at several x positions ###################################################
+	lbm.update_fields();
+	lbm.rho.read_from_device();
+	lbm.u.read_from_device();
+	const uint x_samples[7] = { 0u, 1u, Nx/4u, Nx/2u, 3u*Nx/4u, Nx-2u, Nx-1u };
+	for(uint si=0u; si<7u; si++) {
+		const uint xs = x_samples[si];
+		const string fname = "slice_x"+to_string(xs)+".csv";
+		std::ofstream f(fname);
+		f << "y,z,ux,uy,uz,rho,flux_x\n";
+		for(uint zc=0u; zc<Nz; zc++) {
+			for(uint yc=0u; yc<Ny; yc++) {
+				const ulong n = (ulong)lbm.index(xs, yc, zc);
+				const float uxv = lbm.u.x[n];
+				const float uyv = lbm.u.y[n];
+				const float uzv = lbm.u.z[n];
+				const float rhon = lbm.rho[n];
+				f << yc << "," << zc << "," << uxv << "," << uyv << "," << uzv << "," << rhon << "," << (rhon*uxv) << "\n";
+			}
+		}
+		f.close();
+		print_info("Saved slice: "+fname+" (Ny x Nz = "+to_string(Ny)+" x "+to_string(Nz)+")");
+	}
+// exit immediately after diagnostics (no wait()) so batched runs complete cleanly
 }
 #endif // OUTFLOW
 

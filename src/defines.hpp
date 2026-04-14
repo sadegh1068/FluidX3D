@@ -13,17 +13,17 @@
 #define FP16S // optional for 2x speedup and 2x VRAM footprint reduction: compress LBM DDFs to range-shifted IEEE-754 FP16; number conversion is done in hardware; all arithmetic is still done in FP32
 //#define FP16C // optional for 2x speedup and 2x VRAM footprint reduction: compress LBM DDFs to more accurate custom FP16C format; number conversion is emulated in software; all arithmetic is still done in FP32
 
-#define BENCHMARK // disable all extensions and setups and run benchmark setup instead
+//#define BENCHMARK // disable all extensions and setups and run benchmark setup instead
 
 //#define VOLUME_FORCE // enables global force per volume in one direction (equivalent to a pressure gradient); specified in the LBM class constructor; the force can be changed on-the-fly between time steps at no performance cost
 //#define FORCE_FIELD // enables computing the forces on solid boundaries with lbm.update_force_field(); and enables setting the force for each lattice point independently (enable VOLUME_FORCE too); allocates an extra 12 Bytes/cell
-//#define EQUILIBRIUM_BOUNDARIES // enables fixing the velocity/density by marking cells with TYPE_E; can be used for inflow/outflow; does not reflect shock waves
-//#define OUTFLOW // enables Palabos-style VirtualOutlet (type 2) non-reflecting outflow BC; mark cells with TYPE_O and set lbm.outlet_dir[n] = FACE_*; allocates an extra 1 Byte/cell; compatible with SUBGRID; not compatible with SURFACE/TEMPERATURE/PARTICLES
+#define EQUILIBRIUM_BOUNDARIES // enables fixing the velocity/density by marking cells with TYPE_E; can be used for inflow/outflow; does not reflect shock waves
+#define OUTFLOW // enables Palabos-style VirtualOutlet (type 2) non-reflecting outflow BC; mark cells with TYPE_O and set lbm.outlet_dir[n] = FACE_*; allocates an extra 1 Byte/cell; compatible with SUBGRID; not compatible with SURFACE/TEMPERATURE/PARTICLES
 //#define OUTFLOW_SMOOTH_RHO // optional: enable 3x3x3 Laplacian rho smoothing at outlet cells (Palabos VirtualOutlet full type 2 anti-checkerboard filter); requires OUTFLOW, forces UPDATE_FIELDS on (extra bandwidth)
 //#define MOVING_BOUNDARIES // enables moving solids: set solid cells to TYPE_S and set their velocity u unequal to zero
 //#define SURFACE // enables free surface LBM: mark fluid cells with TYPE_F; at initialization the TYPE_I interface and TYPE_G gas domains will automatically be completed; allocates an extra 12 Bytes/cell
 //#define TEMPERATURE // enables temperature extension; set fixed-temperature cells with TYPE_T (similar to EQUILIBRIUM_BOUNDARIES); allocates an extra 32 (FP32) or 18 (FP16) Bytes/cell
-//#define SUBGRID // enables Smagorinsky-Lilly subgrid turbulence LES model to keep simulations with very large Reynolds number stable
+#define SUBGRID // enables Smagorinsky-Lilly subgrid turbulence LES model to keep simulations with very large Reynolds number stable
 //#define PARTICLES // enables particles with immersed-boundary method (for 2-way coupling also activate VOLUME_FORCE and FORCE_FIELD; only supported in single-GPU)
 
 //#define INTERACTIVE_GRAPHICS // enable interactive graphics; start/pause the simulation by pressing P; either Windows or Linux X11 desktop must be available; on Linux: change to "compile on Linux with X11" command in make.sh
@@ -46,7 +46,7 @@
 //#define GRAPHICS_TRANSPARENCY 0.7f // optional: comment/uncomment this line to disable/enable semi-transparent rendering (looks better but reduces framerate), number represents transparency (equal to 1-opacity) (default: 0.7f)
 
 // sponge zone (absorbing layer) — used with OUTFLOW for turbulent flows; composes with SUBGRID; set width to 0 to disable a face
-#define SPONGE_WIDTH_XP 0u // sponge width in cells at +x face (0 = disabled)
+#define SPONGE_WIDTH_XP 20u // sponge width in cells at +x face (0 = disabled)
 #define SPONGE_WIDTH_XM 0u // sponge width in cells at -x face
 #define SPONGE_WIDTH_YP 0u // sponge width in cells at +y face
 #define SPONGE_WIDTH_YM 0u // sponge width in cells at -y face

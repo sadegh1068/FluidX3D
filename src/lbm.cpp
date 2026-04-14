@@ -132,6 +132,7 @@ void LBM_Domain::allocate(Device& device) {
 	outlet_dir = Memory<uchar>(device, N); // zero-initialized by default; user sets cells via lbm.outlet_dir[n] = FACE_*
 	kernel_initialize.add_parameters(outlet_dir);
 	kernel_stream_collide.add_parameters(outlet_dir);
+	kernel_update_fields.add_parameters(outlet_dir);
 #endif // OUTFLOW
 
 #ifdef FORCE_FIELD
@@ -629,7 +630,7 @@ string LBM_Domain::Graphics::device_defines() const { return
 	"\n	#define COLOR_I (  0<<16|255<<8|255)" // interface
 	"\n	#define COLOR_0 (127<<16|127<<8|127)" // regular cell or gas
 	"\n	#define COLOR_X (255<<16|127<<8|  0)" // reserved type X
-	"\n	#define COLOR_Y (255<<16|255<<8|  0)" // reserved type Y
+	"\n	#define COLOR_O (255<<16|255<<8|  0)" // outflow boundary (TYPE_O)
 	"\n	#define COLOR_P (255<<16|255<<8|191)" // particles
 
 #ifdef GRAPHICS_TRANSPARENCY

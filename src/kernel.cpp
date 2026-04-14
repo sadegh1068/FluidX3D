@@ -1928,6 +1928,9 @@ bool is_inward(const uint i, const uchar face) { // true iff velocity e_i points
 )+"#endif"+R( // SURFACE
 
 )+R(kernel void update_fields)+"("+R(const global fpxx* fi, global float* rho, global float* u, const global uchar* flags, const ulong t, const float fx, const float fy, const float fz // ) { // calculate fields from DDFs
+)+"#ifdef OUTFLOW"+R(
+	, const global uchar* outlet_dir // argument order is important
+)+"#endif"+R( // OUTFLOW
 )+"#ifdef FORCE_FIELD"+R(
 	, const global float* F // argument order is important
 )+"#endif"+R( // FORCE_FIELD
@@ -1951,6 +1954,20 @@ bool is_inward(const uint i, const uchar face) { // true iff velocity e_i points
 )+"#endif"+R( // MOVING_BOUNDARIES
 
 	float rhon, uxn, uyn, uzn; // calculate local density and velocity for collision
+)+"#ifdef OUTFLOW"+R(
+	// Apply the same OUTFLOW closure as stream_collide so rho/u buffers at TYPE_O cells
+	// are computed from the interior upstream neighbor rather than wrap-contaminated load_f.
+	const uchar outlet_dir_n = outlet_dir[n];
+	if(outlet_dir_n != 0u) {
+		const uint up_i = upstream_vel_idx(outlet_dir_n);
+		const uxx nb = j[up_i];
+		uxx j_nb[def_velocity_set];
+		neighbors(nb, j_nb);
+		float f_nb[def_velocity_set];
+		load_f(nb, f_nb, fi, j_nb, t);
+		calculate_rho_u(f_nb, &rhon, &uxn, &uyn, &uzn);
+	} else
+)+"#endif"+R( // OUTFLOW
 	calculate_rho_u(fhn, &rhon, &uxn, &uyn, &uzn); // calculate density and velocity fields from fi
 	float fxn=fx, fyn=fy, fzn=fz; // force starts as constant volume force, can be modified before call of calculate_forcing_terms(...)
 
@@ -2594,7 +2611,7 @@ bool is_inward(const uint i, const uchar face) { // true iff velocity e_i points
 		flagsn&TYPE_F ? COLOR_F : // fluid
 		flagsn&TYPE_I ? COLOR_I : // interface
 		flagsn&TYPE_X ? COLOR_X : // reserved type X
-		flagsn&TYPE_Y ? COLOR_Y : // reserved type Y
+		flagsn&TYPE_O ? COLOR_O : // outflow boundary (TYPE_O, bit 7)
 		COLOR_0; // regular or gas cell
 	//draw_point(p, c, camera_cache, bitmap, zbuffer); // draw one pixel for every boundary cell
 	uxx t;
